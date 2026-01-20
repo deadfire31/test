@@ -1,0 +1,102 @@
+import logging
+from typing import List, Optional
+import pytest
+import requests
+from pydantic import BaseModel, HttpUrl
+
+# Логирование в формате INFO
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+BASE_URL = "https://collectionapi.metmuseum.org/public/collection/v1"
+
+class Artwork(BaseModel):
+    objectID: int
+    title: str
+    artistDisplayName: Optional[str]
+    artistDisplayBio: Optional[str]
+    objectDate: Optional[str]
+    medium: Optional[str]
+    dimensions: Optional[str]
+    primaryImage: Optional[HttpUrl]
+    department: Optional[str]
+    isHighlight: Optional[bool]
+
+class SearchResponse(BaseModel):
+    total: int
+    objectIDs: Optional[List[int]]
+
+@pytest.mark.parametrize("object_id", [436121, 436535])
+def test_get_artwork_by_id(object_id: int) -> None:
+    url = f"{BASE_URL}/objects/{object_id}"
+    logger.info(f"GET {url}")
+    response = requests.get(url)
+    assert response.status_code == 200, f"Unexpected status code {response.status_code}"
+
+    data = response.json()
+    artwork = Artwork(**data)
+    assert artwork.objectID == object_id
+    assert artwork.title
+    logger.info(f"Artwork {artwork.objectID}: {artwork.title} by {artwork.artistDisplayName}")
+
+def test_get_artwork_invalid_id() -> None:
+    invalid_id = 0
+    url = f"{BASE_URL}/objects/{invalid_id}"
+    logger.info(f"GET {url}")
+    response = requests.get(url)
+    # API возвращает 404 либо сообщение об ошибке в JSON
+    assert (
+        response.status_code == 404
+        or response.json().get("message") == "ObjectID not found"
+    )
+    logger.info("Test for invalid object ID passed")
+
+@pytest.mark.parametrize("keyword", ["Sunflowers", "Monet", "Cezanne"])
+def test_search_artworks(keyword: str) -> None:
+    url = f"{BASE_URL}/search?q={keyword}"
+    logger.info(f"GET {url}")
+    response = requests.get(url)
+    assert response.status_code == 200
+
+    data = response.json()
+    search_result = SearchResponse(**data)
+    assert search_result.total > 0
+    logger.info(f"Search '{keyword}' found {search_result.total} objects")
+    if search_result.objectIDs:
+        assert all(isinstance(obj_id, int) for obj_id in search_result.objectIDs)
+
+def test_search_results_limit_and_filter() -> None:
+    keyword = "painting"
+    url = f"{BASE_URL}/search?q={keyword}&isHighlight=true"
+    logger.info(f"GET {url}")
+    response = requests.get(url)
+    assert response.status_code == 200
+
+    data = response.json()
+    search_result = SearchResponse(**data)
+    assert search_result.total > 0
+    logger.info(f"Found {search_result.total} highlighted objects")
+
+    if search_result.objectIDs:
+        assert len(search_result.objectIDs) <= search_result.total
+
+def test_get_artwork_primary_image_presence() -> None:
+    keyword = "Sunflowers"
+    url = f"{BASE_URL}/search?q={keyword}&isHighlight=true"
+    response = requests.get(url)
+    assert response.status_code == 200
+
+    data = response.json()
+    search_result = SearchResponse(**data)
+
+    if not search_result.objectIDs:
+        pytest.skip("No objects found to test primary image")
+
+    object_id = search_result.objectIDs[0]
+    url_obj = f"{BASE_URL}/objects/{object_id}"
+    logger.info(f"GET {url_obj} to check primary image")
+    resp_obj = requests.get(url_obj)
+    assert resp_obj.status_code == 200
+
+    artwork = Artwork(**resp_obj.json())
+    assert artwork.primaryImage is not None and artwork.primaryImage != ""
